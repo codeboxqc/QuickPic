@@ -3,6 +3,9 @@
 
 **High-performance batch image converter with GPU acceleration**
 
+[screenshot_005.bmp](https://github.com/user-attachments/files/35059319/screenshot_005.bmp)
+
+
 ![Version](https://img.shields.io/badge/version-1.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey.svg)
 ![License](https://img.shields.io/badge/license-Freeware-green.svg)
