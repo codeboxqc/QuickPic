@@ -1,4 +1,4 @@
-name: Build QuickPic x64 (CUDA + All Formats)
+name: Build QuickPic x64 (CUDA + OpenVINO + TBB + Eigen + All Formats)
 
 on:
   push:
@@ -15,8 +15,14 @@ env:
   OPENCV_VERSION: '4.13.0'
   CUDA_VERSION: '12.6.3'
   CUDNN_VERSION: '9.6.0.74'
+  TBB_VERSION: '2021.12.0'
+  EIGEN_VERSION: '3.4.0'
+  OPENVINO_URL: 'https://storage.openvinotoolkit.org/repositories/openvino/packages/2024.1/windows/w_openvino_toolkit_windows_2024.1.0.15008.f4afc983258_x86_64.zip'
   OPENCV_INSTALL_DIR: 'D:\opencv_install'
   CUDNN_DIR: 'D:\cudnn'
+  TBB_DIR: 'D:\tbb'
+  EIGEN_DIR: 'D:\eigen'
+  OPENVINO_DIR: 'D:\openvino'
 
 jobs:
   build-x64-cuda:
@@ -31,8 +37,7 @@ jobs:
         shell: pwsh
         run: |
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
-          New-Item -ItemType Directory -Force -Path "${{ env.OPENCV_INSTALL_DIR }}" | Out-Null
-          New-Item -ItemType Directory -Force -Path "${{ env.CUDNN_DIR }}" | Out-Null
+          New-Item -ItemType Directory -Force -Path "${{ env.OPENCV_INSTALL_DIR }}", "${{ env.CUDNN_DIR }}", "${{ env.TBB_DIR }}", "${{ env.EIGEN_DIR }}", "${{ env.OPENVINO_DIR }}" | Out-Null
 
       - name: Free disk space on C drive
         shell: pwsh
@@ -105,12 +110,35 @@ jobs:
           Remove-Item $zipPath, "$env:TEMP\cudnn_extract" -Recurse -Force -ErrorAction SilentlyContinue
           "${{ env.CUDNN_DIR }}\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
-      - name: Cache compiled OpenCV ${{ env.OPENCV_VERSION }} + CUDA
+      - name: Download Intel oneTBB ${{ env.TBB_VERSION }}
+        shell: pwsh
+        run: |
+          $tbbUrl = "https://github.com/uxlfoundation/oneTBB/releases/download/v${{ env.TBB_VERSION }}/oneapi-tbb-${{ env.TBB_VERSION }}-win.zip"
+          $zipPath = "$env:TEMP\tbb.zip"
+          Write-Host "Downloading oneTBB..."
+          Invoke-WebRequest -Uri $tbbUrl -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "$env:TEMP\tbb_extract" -Force
+          $inner = Get-ChildItem "$env:TEMP\tbb_extract" | Select-Object -First 1
+          Copy-Item "$($inner.FullName)\*" "${{ env.TBB_DIR }}" -Recurse -Force
+          Remove-Item $zipPath, "$env:TEMP\tbb_extract" -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Download Intel OpenVINO 2024.1
+        shell: pwsh
+        run: |
+          $zipPath = "$env:TEMP\openvino.zip"
+          Write-Host "Downloading OpenVINO..."
+          Invoke-WebRequest -Uri "${{ env.OPENVINO_URL }}" -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "$env:TEMP\openvino_extract" -Force
+          $inner = Get-ChildItem "$env:TEMP\openvino_extract" | Select-Object -First 1
+          Copy-Item "$($inner.FullName)\*" "${{ env.OPENVINO_DIR }}" -Recurse -Force
+          Remove-Item $zipPath, "$env:TEMP\openvino_extract" -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Cache compiled OpenCV ${{ env.OPENCV_VERSION }} + CUDA + OpenVINO + TBB
         id: cache-opencv
         uses: actions/cache@v4
         with:
           path: ${{ env.OPENCV_INSTALL_DIR }}
-          key: opencv-${{ env.OPENCV_VERSION }}-cuda-${{ env.CUDA_VERSION }}-cudnn-${{ env.CUDNN_VERSION }}-world-v1
+          key: opencv-${{ env.OPENCV_VERSION }}-cuda-${{ env.CUDA_VERSION }}-cudnn-${{ env.CUDNN_VERSION }}-tbb-${{ env.TBB_VERSION }}-openvino-2024.1-v2
 
       - name: Setup MSVC x64 developer environment
         if: steps.cache-opencv.outputs.cache-hit != 'true'
@@ -118,7 +146,7 @@ jobs:
         with:
           arch: x64
 
-      - name: Build OpenCV ${{ env.OPENCV_VERSION }} + Contrib + CUDA
+      - name: Build OpenCV ${{ env.OPENCV_VERSION }} + Contrib + CUDA + OpenVINO + TBB + Eigen
         if: steps.cache-opencv.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
@@ -126,21 +154,29 @@ jobs:
           $buildDir = "D:\opencv_build"
           New-Item -ItemType Directory -Force -Path $srcDir, $buildDir | Out-Null
 
-          Write-Host "Cloning OpenCV ${{ env.OPENCV_VERSION }} and opencv_contrib..."
+          Write-Host "Cloning Eigen ${{ env.EIGEN_VERSION }}, OpenCV ${{ env.OPENCV_VERSION }}, and opencv_contrib..."
+          git clone --depth 1 --branch ${{ env.EIGEN_VERSION }} https://gitlab.com/libeigen/eigen.git "${{ env.EIGEN_DIR }}"
           git clone --depth 1 --branch ${{ env.OPENCV_VERSION }} https://github.com/opencv/opencv.git "$srcDir\opencv"
           git clone --depth 1 --branch ${{ env.OPENCV_VERSION }} https://github.com/opencv/opencv_contrib.git "$srcDir\opencv_contrib"
 
-          $cudnnInclude = "${{ env.CUDNN_DIR }}\include".Replace("\", "/")
-          $cudnnLib = (Get-ChildItem "${{ env.CUDNN_DIR }}\lib\x64\cudnn.lib" -Recurse | Select-Object -First 1).FullName.Replace("\", "/")
-          if (-not $cudnnLib) {
-            $cudnnLib = (Get-ChildItem "${{ env.CUDNN_DIR }}\lib\cudnn.lib" -Recurse | Select-Object -First 1).FullName.Replace("\", "/")
+          # Load OpenVINO environment so CMake finds OpenVINO_DIR
+          $ovSetup = "${{ env.OPENVINO_DIR }}\setupvars.ps1"
+          if (Test-Path $ovSetup) {
+            & $ovSetup
           }
+
+          $cudnnInclude = "${{ env.CUDNN_DIR }}\include".Replace("\", "/")
+          $cudnnLib = (Get-ChildItem "${{ env.CUDNN_DIR }}\lib" -Filter "cudnn.lib" -Recurse | Select-Object -First 1).FullName.Replace("\", "/")
           $installDir = "${{ env.OPENCV_INSTALL_DIR }}".Replace("\", "/")
           $extraModules = "$srcDir\opencv_contrib\modules".Replace("\", "/")
+          $tbbCmakeDir = "${{ env.TBB_DIR }}\lib\cmake\TBB".Replace("\", "/")
+          $eigenDir = "${{ env.EIGEN_DIR }}".Replace("\", "/")
+          $openvinoCmakeDir = "${{ env.OPENVINO_DIR }}\runtime\cmake".Replace("\", "/")
 
           Write-Host "Configuring CMake with Ninja..."
           cmake -S "$srcDir\opencv" -B $buildDir -G "Ninja" `
             -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_CXX_STANDARD=17 `
             -DCMAKE_INSTALL_PREFIX="$installDir" `
             -DOPENCV_EXTRA_MODULES_PATH="$extraModules" `
             -DBUILD_opencv_world=ON `
@@ -157,6 +193,13 @@ jobs:
             -DCUDA_ARCH_BIN="7.5;8.0;8.6;8.9" `
             -DCUDA_ARCH_PTX="8.9" `
             -DWITH_OPENCL=ON `
+            -DWITH_OPENVINO=ON `
+            -DOPENCV_DNN_OPENVINO=ON `
+            -DOpenVINO_DIR="$openvinoCmakeDir" `
+            -DWITH_TBB=ON `
+            -DTBB_DIR="$tbbCmakeDir" `
+            -DWITH_EIGEN=ON `
+            -DEIGEN_INCLUDE_PATH="$eigenDir" `
             -DWITH_JPEG=ON -DBUILD_JPEG=ON `
             -DWITH_PNG=ON -DBUILD_PNG=ON `
             -DWITH_WEBP=ON -DBUILD_WEBP=ON `
@@ -198,7 +241,7 @@ jobs:
             /m
           if ($LASTEXITCODE -ne 0) { throw "QuickPic MSBuild failed" }
 
-      - name: Package QuickPic.exe and all GPU/CUDA/format DLLs into zip
+      - name: Package QuickPic.exe and all GPU/CUDA/OpenVINO/TBB/format DLLs into zip
         shell: pwsh
         run: |
           $pkgDir = "${{ github.workspace }}\dist\QuickPic-win-x64-cuda"
@@ -245,7 +288,22 @@ jobs:
             Copy-Item $_.FullName "$pkgDir\" -Force
           }
 
-          # 5. MSVC 2022 CRT runtime DLLs
+          # 5. Intel oneTBB DLLs
+          Get-ChildItem "${{ env.TBB_DIR }}\redist\intel64\vc14" -Filter "tbb*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$pkgDir\" -Force
+          }
+          Get-ChildItem "${{ env.TBB_DIR }}\bin" -Filter "tbb12.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object {
+            Copy-Item $_.FullName "$pkgDir\" -Force
+          }
+
+          # 6. Intel OpenVINO runtime DLLs and plugins.xml
+          $ovBinDir = "${{ env.OPENVINO_DIR }}\runtime\bin\intel64\Release"
+          if (Test-Path $ovBinDir) {
+            Copy-Item "$ovBinDir\*.dll" "$pkgDir\" -Force -ErrorAction SilentlyContinue
+            Copy-Item "$ovBinDir\plugins.xml" "$pkgDir\" -Force -ErrorAction SilentlyContinue
+          }
+
+          # 7. MSVC 2022 CRT runtime DLLs
           $vcRedist = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC" -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^\d' } |
             Sort-Object Name -Descending |
