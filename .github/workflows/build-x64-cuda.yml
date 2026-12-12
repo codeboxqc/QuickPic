@@ -1,0 +1,282 @@
+name: Build QuickPic x64 (CUDA + All Formats)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  OPENCV_VERSION: '4.13.0'
+  CUDA_VERSION: '12.6.3'
+  CUDNN_VERSION: '9.6.0.74'
+  OPENCV_INSTALL_DIR: 'D:\opencv_install'
+  CUDNN_DIR: 'D:\cudnn'
+
+jobs:
+  build-x64-cuda:
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check disk space and prepare directories
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
+          New-Item -ItemType Directory -Force -Path "${{ env.OPENCV_INSTALL_DIR }}" | Out-Null
+          New-Item -ItemType Directory -Force -Path "${{ env.CUDNN_DIR }}" | Out-Null
+
+      - name: Free disk space on C drive
+        shell: pwsh
+        run: |
+          $paths = @(
+            "C:\hostedtoolcache\windows\Ruby",
+            "C:\hostedtoolcache\windows\go",
+            "C:\hostedtoolcache\windows\PyPy",
+            "C:\Android",
+            "C:\ProgramData\chocolatey\lib"
+          )
+          foreach ($p in $paths) {
+            if (Test-Path $p) {
+              Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
+
+      - name: Install CUDA Toolkit ${{ env.CUDA_VERSION }}
+        shell: pwsh
+        run: |
+          $cudaUrl = "https://developer.download.nvidia.com/compute/cuda/${{ env.CUDA_VERSION }}/network_installers/cuda_${{ env.CUDA_VERSION }}_windows_network.exe"
+          $installer = "$env:TEMP\cuda_network.exe"
+          Write-Host "Downloading CUDA network installer..."
+          Invoke-WebRequest -Uri $cudaUrl -OutFile $installer
+          $packages = @(
+            "nvcc_12.6",
+            "cudart_12.6",
+            "cublas_12.6",
+            "cublas_dev_12.6",
+            "cufft_12.6",
+            "cufft_dev_12.6",
+            "curand_12.6",
+            "curand_dev_12.6",
+            "cusolver_12.6",
+            "cusolver_dev_12.6",
+            "cusparse_12.6",
+            "cusparse_dev_12.6",
+            "npp_12.6",
+            "npp_dev_12.6",
+            "nvjitlink_12.6",
+            "nvrtc_12.6",
+            "nvrtc_dev_12.6",
+            "visual_studio_integration_12.6"
+          )
+          $args = @("-s") + $packages
+          Write-Host "Installing CUDA packages..."
+          $proc = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "CUDA installer failed with exit code $($proc.ExitCode)"
+          }
+          Remove-Item $installer -Force -ErrorAction SilentlyContinue
+          $cudaPath = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6"
+          if (-not (Test-Path $cudaPath)) {
+            throw "CUDA installation not found at $cudaPath"
+          }
+          "CUDA_PATH=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$cudaPath\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Download cuDNN ${{ env.CUDNN_VERSION }}
+        shell: pwsh
+        run: |
+          $cudnnUrl = "https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/windows-x86_64/cudnn-windows-x86_64-${{ env.CUDNN_VERSION }}_cuda12-archive.zip"
+          $zipPath = "$env:TEMP\cudnn.zip"
+          Write-Host "Downloading cuDNN..."
+          Invoke-WebRequest -Uri $cudnnUrl -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath "$env:TEMP\cudnn_extract" -Force
+          $inner = Get-ChildItem "$env:TEMP\cudnn_extract" | Select-Object -First 1
+          Copy-Item "$($inner.FullName)\*" "${{ env.CUDNN_DIR }}" -Recurse -Force
+          Remove-Item $zipPath, "$env:TEMP\cudnn_extract" -Recurse -Force -ErrorAction SilentlyContinue
+          "${{ env.CUDNN_DIR }}\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Cache compiled OpenCV ${{ env.OPENCV_VERSION }} + CUDA
+        id: cache-opencv
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.OPENCV_INSTALL_DIR }}
+          key: opencv-${{ env.OPENCV_VERSION }}-cuda-${{ env.CUDA_VERSION }}-cudnn-${{ env.CUDNN_VERSION }}-world-v1
+
+      - name: Setup MSVC x64 developer environment
+        if: steps.cache-opencv.outputs.cache-hit != 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build OpenCV ${{ env.OPENCV_VERSION }} + Contrib + CUDA
+        if: steps.cache-opencv.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $srcDir = "D:\opencv_src"
+          $buildDir = "D:\opencv_build"
+          New-Item -ItemType Directory -Force -Path $srcDir, $buildDir | Out-Null
+
+          Write-Host "Cloning OpenCV ${{ env.OPENCV_VERSION }} and opencv_contrib..."
+          git clone --depth 1 --branch ${{ env.OPENCV_VERSION }} https://github.com/opencv/opencv.git "$srcDir\opencv"
+          git clone --depth 1 --branch ${{ env.OPENCV_VERSION }} https://github.com/opencv/opencv_contrib.git "$srcDir\opencv_contrib"
+
+          $cudnnInclude = "${{ env.CUDNN_DIR }}\include".Replace("\", "/")
+          $cudnnLib = (Get-ChildItem "${{ env.CUDNN_DIR }}\lib\x64\cudnn.lib" -Recurse | Select-Object -First 1).FullName.Replace("\", "/")
+          if (-not $cudnnLib) {
+            $cudnnLib = (Get-ChildItem "${{ env.CUDNN_DIR }}\lib\cudnn.lib" -Recurse | Select-Object -First 1).FullName.Replace("\", "/")
+          }
+          $installDir = "${{ env.OPENCV_INSTALL_DIR }}".Replace("\", "/")
+          $extraModules = "$srcDir\opencv_contrib\modules".Replace("\", "/")
+
+          Write-Host "Configuring CMake with Ninja..."
+          cmake -S "$srcDir\opencv" -B $buildDir -G "Ninja" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_INSTALL_PREFIX="$installDir" `
+            -DOPENCV_EXTRA_MODULES_PATH="$extraModules" `
+            -DBUILD_opencv_world=ON `
+            -DBUILD_SHARED_LIBS=ON `
+            -DWITH_CUDA=ON `
+            -DWITH_CUBLAS=ON `
+            -DWITH_CUFFT=ON `
+            -DWITH_CUDNN=ON `
+            -DOPENCV_DNN_CUDA=ON `
+            -DCUDNN_INCLUDE_DIR="$cudnnInclude" `
+            -DCUDNN_LIBRARY="$cudnnLib" `
+            -DENABLE_FAST_MATH=ON `
+            -DCUDA_FAST_MATH=ON `
+            -DCUDA_ARCH_BIN="7.5;8.0;8.6;8.9" `
+            -DCUDA_ARCH_PTX="8.9" `
+            -DWITH_OPENCL=ON `
+            -DWITH_JPEG=ON -DBUILD_JPEG=ON `
+            -DWITH_PNG=ON -DBUILD_PNG=ON `
+            -DWITH_WEBP=ON -DBUILD_WEBP=ON `
+            -DWITH_TIFF=ON -DBUILD_TIFF=ON `
+            -DWITH_OPENJPEG=ON -DBUILD_OPENJPEG=ON `
+            -DWITH_OPENEXR=ON -DBUILD_OPENEXR=ON `
+            -DWITH_JASPER=OFF `
+            -DBUILD_ZLIB=ON `
+            -DBUILD_TESTS=OFF `
+            -DBUILD_PERF_TESTS=OFF `
+            -DBUILD_EXAMPLES=OFF `
+            -DBUILD_DOCS=OFF `
+            -DBUILD_opencv_apps=OFF `
+            -DBUILD_opencv_python3=OFF `
+            -DBUILD_opencv_python2=OFF `
+            -DBUILD_opencv_java=OFF
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+
+          Write-Host "Building and installing OpenCV..."
+          cmake --build $buildDir --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "OpenCV build failed" }
+
+          cmake --install $buildDir --config Release
+          if ($LASTEXITCODE -ne 0) { throw "OpenCV install failed" }
+
+          Write-Host "Cleaning OpenCV source and build directories..."
+          Remove-Item $srcDir, $buildDir -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build QuickPic (Release | x64)
+        shell: pwsh
+        run: |
+          msbuild QuickPic.sln `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:OPENCV_DIR="${{ env.OPENCV_INSTALL_DIR }}" `
+            /m
+          if ($LASTEXITCODE -ne 0) { throw "QuickPic MSBuild failed" }
+
+      - name: Package QuickPic.exe and all GPU/CUDA/format DLLs into zip
+        shell: pwsh
+        run: |
+          $pkgDir = "${{ github.workspace }}\dist\QuickPic-win-x64-cuda"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+
+          # 1. QuickPic executable
+          Copy-Item "x64\Release\QuickPic.exe" "$pkgDir\" -Force
+
+          # 2. OpenCV world DLL
+          $opencvBin = Get-ChildItem "${{ env.OPENCV_INSTALL_DIR }}" -Filter "opencv_world*.dll" -Recurse | Select-Object -First 1
+          if (-not $opencvBin) { throw "opencv_world*.dll not found in ${{ env.OPENCV_INSTALL_DIR }}" }
+          Copy-Item $opencvBin.FullName "$pkgDir\" -Force
+
+          # 3. CUDA runtime / math / NVRTC / NPP DLLs
+          $cudaBin = "$env:CUDA_PATH\bin"
+          $cudaPatterns = @(
+            "cudart64_*.dll",
+            "cublas64_*.dll",
+            "cublasLt64_*.dll",
+            "cufft64_*.dll",
+            "nvrtc64_*.dll",
+            "nvrtc-builtins64_*.dll",
+            "nvJitLink_*.dll",
+            "nppc64_*.dll",
+            "nppial64_*.dll",
+            "nppicc64_*.dll",
+            "nppidei64_*.dll",
+            "nppif64_*.dll",
+            "nppig64_*.dll",
+            "nppim64_*.dll",
+            "nppist64_*.dll",
+            "nppisu64_*.dll",
+            "nppitc64_*.dll",
+            "npps64_*.dll"
+          )
+          foreach ($pattern in $cudaPatterns) {
+            Get-ChildItem $cudaBin -Filter $pattern -ErrorAction SilentlyContinue | ForEach-Object {
+              Copy-Item $_.FullName "$pkgDir\" -Force
+            }
+          }
+
+          # 4. cuDNN DLLs
+          Get-ChildItem "${{ env.CUDNN_DIR }}\bin" -Filter "cudnn*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$pkgDir\" -Force
+          }
+
+          # 5. MSVC 2022 CRT runtime DLLs
+          $vcRedist = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC" -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d' } |
+            Sort-Object Name -Descending |
+            Select-Object -First 1
+          if ($vcRedist) {
+            $crtDir = Join-Path $vcRedist.FullName "x64\Microsoft.VC143.CRT"
+            if (Test-Path $crtDir) {
+              Copy-Item "$crtDir\*.dll" "$pkgDir\" -Force
+            }
+          }
+
+          Get-ChildItem $pkgDir | Format-Table Name, Length -AutoSize
+
+          $zipPath = "${{ github.workspace }}\dist\QuickPic-win-x64-cuda.zip"
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z a -tzip -mx=5 $zipPath "$pkgDir\*"
+            if ($LASTEXITCODE -ne 0) { throw "7z compression failed" }
+          } else {
+            Compress-Archive -Path "$pkgDir\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          }
+          Get-Item $zipPath | Format-Table Name, Length -AutoSize
+
+      - name: Upload QuickPic-win-x64-cuda.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickPic-win-x64-cuda
+          path: dist/QuickPic-win-x64-cuda.zip
+          retention-days: 30
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/QuickPic-win-x64-cuda.zip

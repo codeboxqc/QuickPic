@@ -1,0 +1,50 @@
+# Visual Studio
+.vs/
+*.user
+*.aps
+*.suo
+*.sln.docstates
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+
+# Build outputs
+x64/
+Win32/
+Debug/
+Release/
+QuickPic/x64/
+QuickPic/Win32/
+QuickPic/Debug/
+QuickPic/Release/
+build/
+dist/
+*.obj
+*.tlog
+*.pdb
+*.ipdb
+*.iobj
+*.ilk
+*.log
+*.lastbuildstate
+*.recipe
+*.FileListAbsolute.txt
+*.res
+
+# Binaries, packages & certificates
+*.exe
+*.dll
+*.lib
+*.exp
+*.zip
+*.7z
+*.pfx
+*.snk
+*.cer
+
+# AI Models & local OpenCV
+*.pb
+*.onnx
+opencv/
+opencv_contrib/
