@@ -46,8 +46,7 @@ jobs:
             "C:\hostedtoolcache\windows\Ruby",
             "C:\hostedtoolcache\windows\go",
             "C:\hostedtoolcache\windows\PyPy",
-            "C:\Android",
-            "C:\ProgramData\chocolatey\lib"
+            "C:\Android"
           )
           foreach ($p in $paths) {
             if (Test-Path $p) {
